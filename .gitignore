@@ -1,0 +1,12 @@
+# build output and local test data
+card/
+card_diag/
+test/
+a.out
+*.o
+__pycache__/
+# never commit camera ROM dumps
+ROM*.BIN
+*.BIN
+.DS_Store
+._*
