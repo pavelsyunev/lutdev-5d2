@@ -1,6 +1,45 @@
 # lutdev for the Canon EOS 5D Mark II (1.0.0)
 
+[Русская версия](README_RU.md)
+
 A Magic Lantern module that puts your own 3D LUT (`.cube`), a Pixelmator Pro Fade, a fine film grain and a film-scan frame into every JPEG L, inside the camera, before the camera writes it. When the card lamp goes off, the photo on the card has your look, at full size, with Canon's EXIF and thumbnail.
+
+## What it looks like
+
+### The menu
+
+![lutdev's items on the Shoot tab of the Magic Lantern menu](docs/img/menu.png)
+
+Six items on the **Shoot** tab of the Magic Lantern menu (trash button). What they say at the moment of the shutter is what that photo gets. The **Picture Style** button on the shooting screen steps through the LUTs.
+
+### The cell on the shooting screen
+
+![The cell: LUT name, G B F H, progress, dots, wait](docs/img/cell.png)
+
+While photos are processed (the red card lamp is on, 20-50 s a photo), the cell shows the progress and one dot for each photo still waiting. You can keep shooting: Canon's buffer holds four.
+
+### Before and after
+
+The same frame (IMG_9942, a view from a window): Canon's JPEG with the LUT off, then Portra 400 S and Ilford HP5 Plus 400, each with Fade, grain, border and halation, run through lutdev's engine on a computer exactly as the camera does it.
+
+| Canon, LUT off | Portra 400 S | Ilford HP5 Plus 400 |
+| --- | --- | --- |
+| ![Canon JPEG, LUT off](docs/img/window_canon.jpg) | ![Portra 400 S](docs/img/window_portra400s.jpg) | ![Ilford HP5 Plus 400](docs/img/window_hp5.jpg) |
+
+### Straight from the camera
+
+Ilford HP5 Plus 400 with Fade, grain, border and halation, as the camera wrote them (scaled to 1600 px):
+
+| | |
+| --- | --- |
+| ![IMG_9910](docs/img/hp5_9910.jpg) | ![IMG_9913](docs/img/hp5_9913.jpg) |
+| ![IMG_9915](docs/img/hp5_9915.jpg) | ![IMG_9938](docs/img/hp5_9938.jpg) |
+
+At 100 %: the film-scan border with its soft, slightly uneven edge and the grain in a flat sky (left); detail stays sharp under the grain (right).
+
+| | |
+| --- | --- |
+| ![Border and grain at 100 %](docs/img/crop_border_grain.jpg) | ![Detail at 100 %](docs/img/crop_detail.jpg) |
 
 ## Install
 
