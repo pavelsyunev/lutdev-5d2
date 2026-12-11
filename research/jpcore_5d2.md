@@ -491,3 +491,8 @@ Resident size about 113 KB.
 - Beta 27b released as 1.0.0. Field log IMG_9883-9952: halation and scan work, 20-50 s a photo with everything on (RAW+JPEG L slows it a little), first shot after start-up numbered.
 - Canon JPEG (Standard, contrast 0, WB shift included in RAW's as-shot WB) measured against RAW from six pairs (IMG_9939-9944, 35 k flat blocks): JPEG 118 = mid grey; white 3.14 stops over it (sRGB would be 2.46); shadows slightly lighter than plain sRGB (32 -> -3.3 stops vs -3.65). Matrix to libraw's sRGB close to identity (off-diagonals <= 0.12). Same exposure gave 0.27 stop brighter JPEGs on dark scenes: Auto Lighting Optimizer likely on.
 - spektrafilm print chain gives dense blacks by itself (Endura's toe): 64 -> 51 even with Canon undone. Portra 400 S = that, moved halfway toward the input in Oklab.
+
+## 1.0.1 (2026-12-11)
+
+- Beta 27's halation measured on the field frames (IMG_9939-9944, through the host build of the engine): at 30 / 75 under 0.1 % of a frame changed by more than 2 levels, 9 at most. Canon's JPEG rarely rises above 0.75 linear except where clipped, and a 32 px grid cannot make the narrow edge that film shows.
+- New: source ((L - 0.8) / 0.2)^2 from Y' per pixel, every 2nd row; 4 px grid (1404 x 936) one [1 2 1] pass, 8 px grid 2 and 28 passes, mixed 0.6 / 0.32 / 0.08; less the pixel's own source; times (1 - L / 0.8); amount / 25; tint 1 / 0.42 / 0.15. Matches the float prototype the user picked on IMG_9828 to within a few levels (column x 3700, rows 510-538). Memory 1.97 MB for 5616 x 3744.

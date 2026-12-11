@@ -13,6 +13,7 @@ out = ["/* ld_glow_tab.h - made by tools/gen_glow_tab.py, do not edit. GPL v2. *
 out.append(arr("lin8", "uint16_t", [round(eotf(i/255)*4096) for i in range(256)]))
 out.append(arr("lg8", "int16_t", [math.floor(math.log2(eotf(i/255)+1e-4)*256+0.5) for i in range(256)]))
 out.append(arr("enc", "uint8_t", [min(255, int(oetf(i/4096)*255+0.5)) for i in range(4097)]))
+out.append(arr("glow_dark", "uint16_t", [max(0, min(256, round(256*(1 - eotf(i/255)/0.8)))) for i in range(256)]))   # 1.0.1: how much glow shows on a level
 out.append(arr("exp2q", "uint32_t", [round(2**(i/256)*65536) for i in range(256)], 8))   # 2^(i/256), Q16
 out.append(arr("log2m", "uint16_t", [round(math.log2(1+i/256)*256) for i in range(257)]))  # Q8
 k = 0.7

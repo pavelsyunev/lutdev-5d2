@@ -402,7 +402,7 @@ int main(int argc, char **argv)
 
         /* beta 27 */
         t = cfg_text();
-        CHECK(t && strstr(t, "HALATION=OFF") && strstr(t, "HALATION_AMOUNT=30") && strstr(t, "HALATION_FROM=75") &&
+        CHECK(t && strstr(t, "HALATION=OFF") && strstr(t, "HALATION_AMOUNT=50") && strstr(t, "HALATION_FROM=80") &&
               strstr(t, "SCAN=OFF") && strstr(t, "SCAN_TARGET=5") && strstr(t, "SCAN_MAX=10"), "halation and scan keys in LUTDEV.CFG, both OFF");
         if (t) free(t);
         {   /* Canon's OLC event wakes the UI task: the cell back right after the redraw */
@@ -452,6 +452,13 @@ int main(int argc, char **argv)
                   "inside the highlight: not lit by itself");
             sim_ready = 1; msleep(2500);
             hal_on = 0;
+            {   /* 1.0.1: beta 27's defaults 30 / 75 become 50 / 80; values of your own stay */
+                cfg_hal_amount = 30; cfg_hal_thr = 75; ld_write_cfg(); ld_read_cfg();
+                CHECK(cfg_hal_amount == 50 && cfg_hal_thr == 80, "an old card's halation 30 / 75 becomes 50 / 80");
+                cfg_hal_amount = 40; cfg_hal_thr = 75; ld_write_cfg(); ld_read_cfg();
+                CHECK(cfg_hal_amount == 40 && cfg_hal_thr == 75, "a halation of your own (40 / 75) stays");
+                cfg_hal_amount = 50; cfg_hal_thr = 80; ld_write_cfg();
+            }
             /* scan exposure: a dark frame brightened, never darkened */
             scan_on = 1; menu_poke(); msleep(300);
             sim_ready = 0; shoot(33);

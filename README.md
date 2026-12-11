@@ -1,4 +1,4 @@
-# lutdev for the Canon EOS 5D Mark II (1.0.0)
+# lutdev for the Canon EOS 5D Mark II (1.0.1)
 
 [Русская версия](README_RU.md)
 
@@ -43,13 +43,19 @@ At 100 %: the film-scan border with its soft, slightly uneven edge and the grain
 
 ## Install
 
-Download `lutdev-5D2-1.0.0.zip` from [Releases](../../releases). It holds `card/` laid out as the card root: `ML/modules/lutdev.mo`, `ML/SETTINGS/lutdev.en` and `ML/LUTS/` with Portra 400 S, Ilford Delta 400, Ilford HP5 Plus 400 and `FADE.CUB`. Copy the files one by one into the `ML` folder of a card with Magic Lantern `2025-06-20.5D2.212` (do not drag the whole `ML` folder: Finder would replace Magic Lantern). Canon EOS 5D Mark II, firmware 2.1.2, JPEG L, Picture Style Standard.
+Download `lutdev-5D2-1.0.1.zip` from [Releases](../../releases). It holds `card/` laid out as the card root: `ML/modules/lutdev.mo`, `ML/SETTINGS/lutdev.en` and `ML/LUTS/` with Portra 400 S, Ilford Delta 400, Ilford HP5 Plus 400 and `FADE.CUB`. Copy the files one by one into the `ML` folder of a card with Magic Lantern `2025-06-20.5D2.212` (do not drag the whole `ML` folder: Finder would replace Magic Lantern). Canon EOS 5D Mark II, firmware 2.1.2, JPEG L, Picture Style Standard.
 
 LUTs in `luts/`: `PORTRA4S.CUB` (card name `2PORTRA.CUB`), `DELTA400.CUB` (`5DELTA.CUB`), `HP5PLUS.CUB` (`6HP5.CUB`), all CC BY-SA 4.0 with credits inside; `FADE.CUB` is Pixelmator Pro's Fade at 95%, exported as a LUT.
 
 ## How
 
 Canon develops a shot into YUV 4:2:2 in memory (U Y0 V Y1, chroma signed; top half at 0x5CAFCE80, bottom half at 0x5E000000, pitch 11232) and hands it to its hardware JPEG encoder through `sdfExecuteYuvToJpegPath` (/F at ROM FF888884, the top half's address in r0, the size in r3, 0 = L; /R at FF8867A0 with the bottom half's). `module/ld_direct.c` hooks both with ML's `patch_hook_function` (only on a 5D Mark II 2.1.2 with the expected instructions) and holds Canon's task at /F while `module/lutdev.c` (`ld_direct_work`) puts the LUT, frame and grain into the picture in place with `engine/ld_yuv.c` (`ld_yuv_span2`: keys in Y/Cb/Cr, a colour cache of 4096 results, runs without per-pixel frame or grain tests; byte-identical to the reference). Then Canon encodes and writes the photo, thumbnail included. 20-30 s a photo alone with grain and frame on the camera's ARM946 (about 156 MHz), 35-55 s each in a series while Canon develops the next one (beta 20 log: 57 photos, median 40 s); 1.5 s without a LUT. Canon is never held longer than 120 s; anything unexpected leaves the photo as shot. Found with ten debug builds: notes in `research/jpcore_5d2.md`, their code in `research/spy/`.
+
+## 1.0.1
+
+- **Halation reworked.** Beta 27's glow (light above 0.75 of white, on a 32 px grid) was too wide and too weak to see: under 0.1 % of a frame changed by more than 2 levels. Now it comes from near-clipped light only and lies as a dense warm line right along the edge where that light meets something dark (a window frame against the sky, people against a sunset, a lamp at night), with a faint tail; nothing on the light itself or on what is already bright, nothing on daylight frames without clipped light.
+- `HALATION_AMOUNT` is 0-100, 50 medium (default), 100 strong; `HALATION_FROM` 80. A card with beta 27's defaults 30 / 75 gets 50 / 80; values of your own stay.
+- Tests: simulator 102 checks (two new ones for the settings), hooks 19, engine identical to the reference.
 
 ## 1.0.0
 
@@ -63,7 +69,7 @@ The first release: beta 27b as tested in the field (photos IMG_9883-9952), from 
 
 ## Beta 27
 
-- Halation (`engine/ld_glow.c`, menu Halation, H box): before the LUT, every 8th pixel of every 8th row is measured; light above `HALATION_FROM` (0.75 linear) is summed on a grid of 32 px cells, spread by two passes of [1 2 1] each way, and added beside highlights (less the pixel's own excess) in linear light, tinted 1 / 0.28 / 0.06, times `HALATION_AMOUNT` (0.30). Cells under 0.002 are skipped. Idea and numbers from M-Film's darkroom.
+- Halation (`engine/ld_glow.c`, menu Halation, H box; reworked in 1.0.1): before the LUT, every pixel of every second row is measured. Each 4 x 4 px cell gets its source, ((light - `HALATION_FROM`) / (1 - `HALATION_FROM`))^2 with `HALATION_FROM` 0.80 linear, so only near-clipped light counts. Three spreads, mixed 0.6 / 0.32 / 0.08: one [1 2 1] pass on the 4 px grid (about 3 px), two and 28 passes on an 8 px grid (about 8 and 30 px). Each pixel takes the mix less its own source, times how dark it is (nothing from 0.8 of white up), times `HALATION_AMOUNT` / 25 (50 medium, 100 strong), tinted 1 / 0.42 / 0.15, added in linear light. The result: a dense warm line right along the edge where clipped light meets dark, as on film; daylight frames without clipped light stay as they are. About 2 MB of memory a photo; without it the photo goes without halation and scan exposure, and the log says so.
 - Scan exposure (menu): the same pass gives the frame's log-average light; a frame darker than `SCAN_TARGET` (0.07) is raised by up to `SCAN_MAX` (1.0 stop), highlights rolled off from 0.7 rather than clipped, never darkened. Done by remapping the LUT's 3x256 input index tables (`ld_glow_expose_lut`), so no cost a pixel. Integer only: tables from `tools/gen_glow_tab.py`.
 - Cell: G B F H in a row; under G the progress as a plain number 0..100; the dots right of it; boxes 25 px high. Box text in Terminus Bold 20 (`FONT_MONO_20`), placed by its ink (rows 2..14 of `term20.rbf`), 4 px clear of the frame above and below; Sans 23 placed by its cell sat on the top edge (27b).
 - A photo whose /F call comes before its shot was noted (the UI task busy loading a LUT, or a shot right after start-up) is logged with its file number, the one after the newest noted (27b; it was logged as a bare `photo:`).
@@ -126,7 +132,7 @@ The first release: beta 27b as tested in the field (photos IMG_9883-9952), from 
 
 ```
 ./build.sh /path/to/magiclantern_simplified      # at ed3e7c0: card/ML/modules/lutdev.mo
-sh sim/run_sim.sh                                # lutdev.c on the desktop: 100 checks
+sh sim/run_sim.sh                                # lutdev.c on the desktop: 102 checks
 cc -DLD_DIRECT_TEST -Isim -Imodule -pthread sim/direct_test.c module/ld_direct.c   # the hooks: 19 checks
 cc -O2 -DLD_YUV_REF -Iengine sim/yuv_eq.c engine/ld_yuv.c engine/ld_lut.c engine/ld_frame.c -lm   # engine vs reference: a.out test/data/WARMTEST.CUB 1024 640
 ```
@@ -135,4 +141,4 @@ cc -O2 -DLD_YUV_REF -Iengine sim/yuv_eq.c engine/ld_yuv.c engine/ld_lut.c engine
 
 User guide (Russian): `README_RU.md`. GPL v2. Not affiliated with Canon Inc. No warranty.
 
-`lutdev.mo` SHA-256: `7de54da85d766b0ef9c9b7d24ca49d3b37348006c7b2cca1eda999bc0da4c8a0`
+`lutdev.mo` SHA-256: `13c0e0bd1c9cf941d567af4411850a67fb92c6230b704d6b5c1099d6732e5991`

@@ -31,6 +31,9 @@
  * UI task). Beta 27b: Terminus Bold 20 in the boxes, clear of their frames;
  * the first shot after start-up logged with its number.
  * 1.0.0: the first release, beta 27b as tested in the field; SCAN_TARGET 5.
+ * 1.0.1: halation from near-clipped light only, a dense warm line along the
+ * edge where it meets dark, nothing on daylight frames without clipped light
+ * (engine/ld_glow.c); HALATION_AMOUNT 50 (medium, 100 strong), FROM 80.
  *
  * Beta 16: only this way. The background developer of betas 1-15 (its
  * JPEG decoder and encoder, the queue on the card, the screen preview) is
@@ -43,7 +46,7 @@
  *
  * GPL v2, same as Magic Lantern.
  */
-#define LD_VERSION "1.0.0"
+#define LD_VERSION "1.0.1"
 
 #ifndef LD_SIM
 #include <dryos.h>
@@ -106,8 +109,9 @@ static int cfg_fr_soft   = 12;          /* FRAME_SOFT: black to picture, px  */
 static int cfg_fr_min    = 6;           /* FRAME_MIN: solid black at least, px, however shifted */
 static int cfg_fr_shift  = 30;          /* FRAME_SHIFT: film off centre, px  */
 static int cfg_fr_gate   = 1;           /* FRAME_GATE: CAMERA (1), RANDOM (-1), or a number */
-static int cfg_hal_amount = 30;         /* HALATION_AMOUNT: hundredths, 0..100 */
-static int cfg_hal_thr    = 75;         /* HALATION_FROM: light it starts above, hundredths of white */
+static int hal_nomem;                   /* 1.0.1: the last photo had no memory for the glow grids */
+static int cfg_hal_amount = 50;         /* HALATION_AMOUNT: 0..100, 50 medium, 100 strong (1.0.1) */
+static int cfg_hal_thr    = 80;         /* HALATION_FROM: light it comes from, hundredths of white (1.0.1) */
 static int cfg_scan_key   = 5;          /* SCAN_TARGET: the frame's log-average light, hundredths */
 static int cfg_scan_max   = 10;         /* SCAN_MAX: tenths of a stop at most, 0..15 */
 /*
@@ -294,7 +298,7 @@ static void ld_read_cfg(void)
 {
     char lut[LD_FNAME];
     char *text;
-    int got, i, line0, had_shift = 0, had_soft = 0;
+    int got, i, line0, had_shift = 0, had_soft = 0, had_amt = 0, had_from = 0;
 
     lut[0] = 0;
     text = ld_slurp(LD_CFG, 4096, &got);
@@ -319,8 +323,8 @@ static void ld_read_cfg(void)
         else if (ld_eq_ci(line, "FADE"))         fade_on = ld_on(v);
         else if (ld_eq_ci(line, "HALATION"))     hal_on = ld_on(v);
         else if (ld_eq_ci(line, "SCAN"))         scan_on = ld_on(v);
-        else if (ld_eq_ci(line, "HALATION_AMOUNT")) cfg_hal_amount = COERCE(atoi(v), 0, 100);
-        else if (ld_eq_ci(line, "HALATION_FROM"))   cfg_hal_thr = COERCE(atoi(v), 30, 98);
+        else if (ld_eq_ci(line, "HALATION_AMOUNT")) { cfg_hal_amount = COERCE(atoi(v), 0, 100); had_amt = 1; }
+        else if (ld_eq_ci(line, "HALATION_FROM"))   { cfg_hal_thr = COERCE(atoi(v), 30, 98); had_from = 1; }
         else if (ld_eq_ci(line, "SCAN_TARGET"))  cfg_scan_key = COERCE(atoi(v), 1, 30);
         else if (ld_eq_ci(line, "SCAN_MAX"))     cfg_scan_max = COERCE(atoi(v), 0, LD_GLOW_EVMAX);
         else if (ld_eq_ci(line, "FRAME_W"))      cfg_fr_w = COERCE(atoi(v), 1, 200);
@@ -348,6 +352,9 @@ static void ld_read_cfg(void)
     /* beta 22: a scan's gate is nearly straight; the old defaults 4 (beta
      * 20) and 5 (beta 21) become 1, a roughness of your own stays */
     if (!had_soft && (cfg_fr_rough == 4 || cfg_fr_rough == 5)) cfg_fr_rough = 1;
+    /* 1.0.1: halation works anew; beta 27's defaults 30 / 75 become the new
+     * medium 50 / 80, values of your own stay */
+    if (had_amt && had_from && cfg_hal_amount == 30 && cfg_hal_thr == 75) { cfg_hal_amount = 50; cfg_hal_thr = 80; }
     lut_sel = 0;
     if (lut[0] && !ld_eq_ci(lut, "OFF")) {
         int k = ld_lut_index(lut);
@@ -371,8 +378,8 @@ static void ld_write_cfg(void)
                  "# lutdev settings. LUT, GRAIN, FRAME, FADE, HALATION and SCAN follow the menu; the rest you can edit here.\n"
                  "LUT=%s\nGRAIN=%s\nFRAME=%s\n"
                  "# FADE: ML/LUTS/FADE.CUB (Pixelmator Pro: Fade alone, Export Adjustments as LUT) after the LUT\nFADE=%s\n"
-                 "# HALATION: a red glow round highlights, as film gives. HALATION_AMOUNT 0..100 (hundredths),\n"
-                 "# HALATION_FROM: light it starts from, hundredths of white (75)\nHALATION=%s\nHALATION_AMOUNT=%d\nHALATION_FROM=%d\n"
+                 "# HALATION: a warm glow where clipped light meets dark, as film gives. HALATION_AMOUNT 0..100\n"
+                 "# (50 medium, 100 strong); HALATION_FROM: light it comes from, hundredths of white (80)\nHALATION=%s\nHALATION_AMOUNT=%d\nHALATION_FROM=%d\n"
                  "# SCAN: a dark frame brightened as a lab scanner meters each negative (never darkened).\n"
                  "# SCAN_TARGET: the frame's average light it aims at, hundredths (5); SCAN_MAX: tenths of a stop at most (10)\n"
                  "SCAN=%s\nSCAN_TARGET=%d\nSCAN_MAX=%d\n"
@@ -707,14 +714,15 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
             ld_frame_init(&fr, fmem, w, h, &fc);
         }
     }
-    if (use_hal || use_scan) gmem = malloc(ld_glow_bytes(w, h));
+    if (use_hal || use_scan) gmem = malloc(ld_glow_bytes(w, h));   /* 1.0.1: about 2 MB */
+    if (!gmem && (use_hal || use_scan)) { hal_nomem = 1; use_hal = 0; use_scan = 0; } else hal_nomem = 0;
     ld_yuv_cache_clear(cache, LD_CC_BITS);
     take_semaphore(lut_sem, 0);
     G = (use_grain && grain_ready) ? &grain_now : 0;
     sync_caches();
     if (gmem) {
-        /* beta 27: the picture measured first (every 8th pixel of every
-         * 8th row): where it glows, and how bright the frame is */
+        /* the picture measured first (1.0.1: every pixel of every 2nd
+         * row): where it glows, and how bright the frame is */
         ld_glow_begin(&gl, gmem, w, h, cfg_hal_thr);
         for (y = 0; y < h && !*stop; y += LD_GLOW_STEP)
             ld_glow_row(&gl, (const uint32_t *)ld_row_addr(top, bottom, w, h, y), y);
@@ -726,9 +734,9 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
     {
         char sc[12];
         if (ev > 0) snprintf(sc, sizeof sc, " +%d.%dEV", ev / 10, ev % 10); else sc[0] = 0;
-        snprintf(direct_what, sizeof direct_what, "%s%s%s%s%s%s", ld_title_of(lut_file[sel - 1]),
+        snprintf(direct_what, sizeof direct_what, "%s%s%s%s%s%s%s", ld_title_of(lut_file[sel - 1]),
                  use_fade && !fade_missing ? " +fade" : "", G ? " +grain" : "", fmem ? " +frame" : "",
-                 use_hal ? " +halation" : "", sc);
+                 use_hal ? " +halation" : "", sc, hal_nomem ? " (no memory for halation and scan)" : "");
     }
     ld_yuv_prepare(scr);
     for (y = 0; y < h && !*stop; y++) {
@@ -1368,8 +1376,8 @@ static struct menu_entry ld_menu[] = {
         .max     = 1,
         .choices = CHOICES("OFF", "ON"),
         .update  = ld_save_update,
-        .help    = "Red glow round bright highlights, as film's base reflects them back.",
-        .help2   = "Strength and start: HALATION_AMOUNT, HALATION_FROM in ML/SETTINGS/LUTDEV.CFG",
+        .help    = "Warm glow where clipped light meets dark, as film's base reflects it.",
+        .help2   = "HALATION_AMOUNT: 50 medium, 100 strong (ML/SETTINGS/LUTDEV.CFG)",
     },
     {
         .name    = "Scan exposure",

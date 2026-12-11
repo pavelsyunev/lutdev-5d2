@@ -1,22 +1,30 @@
 /*
- * ld_glow.h - halation (a film's glow round bright highlights) and a lab
- * scanner's exposure, over the camera's own YUV 4:2:2 picture (beta 27).
+ * ld_glow.h - halation (a film's glow where strong light meets dark) and a
+ * lab scanner's exposure, over the camera's own YUV 4:2:2 picture.
  *
- * One measuring pass reads every 8th pixel of every 8th row before the
- * LUT goes in: the frame's log-average light (its "key", as a scanner
- * meters a negative) and, on a grid of 32 x 32-pixel cells, how far the
- * light rises above a threshold. The grid is spread by two passes of
- * [1 2 1] each way (about 64 px at full size). Then, row by row, each
- * pixel takes the glow of the cells about it, less its own share, so a
- * highlight does not light itself and the glow falls on what lies beside
- * it, tinted red-orange (red 1, green 0.28, blue 0.06) and added to the
- * light before the LUT. The scanner's exposure is not done per pixel: it
- * is a table on the LUT's input levels (ld_glow_exposure), put into a
- * copy of the LUT's index tables once a photo (ld_glow_expose_lut).
+ * 1.0.1: halation from near-clipped light only, as on film, where the
+ * light that passes the emulsion comes back off the base: a dense warm
+ * line right along the edge where a bright window, the sky or a lamp
+ * meets something dark, a faint tail beyond, and nothing on the light
+ * itself or on what is already bright. Daylight frames without clipped
+ * light are left as they are; night lamps and backlit edges glow.
  *
- * The idea and its numbers are M-Film's darkroom (github.com/HNGSeries/
- * mfilm-canon-film-simulation, ml-dev/DEVELOPING.md, steps 5 and 7),
- * redone for a JPEG's light.
+ * One measuring pass before the LUT reads every pixel of every second row:
+ * each 4 x 4-pixel cell gets its source, (light above the threshold)^2,
+ * 0..255. Three spreads are made of it: one [1 2 1] pass on the 4 px grid
+ * (about 3 px), and on an 8 px grid two passes (about 8 px) and 28 passes
+ * (about 30 px), mixed 0.6 / 0.32 / 0.08. Each pixel takes the mix at its
+ * place less its own source, times how dark it is (none from 0.8 of
+ * white up), times the amount, tinted warm (red 1, green 0.42, blue 0.15)
+ * and added to the light. Every 8th pixel of every 8th row also gives the
+ * frame's log-average light (its "key", as a scanner meters a negative)
+ * for the scan exposure, which is a table on the LUT's input levels
+ * (ld_glow_exposure), put into a copy of the LUT's index tables once a
+ * photo (ld_glow_expose_lut).
+ *
+ * Beta 27 had a 32 px grid of the light above 0.75 of white: too wide and
+ * too weak to see. The scan exposure follows M-Film's darkroom
+ * (github.com/HNGSeries/mfilm-canon-film-simulation).
  * GPL v2.
  */
 #ifndef LD_GLOW_H
@@ -25,14 +33,18 @@
 #include <stddef.h>
 #include "ld_lut.h"
 
-#define LD_GLOW_SH    5                 /* cells of 32 x 32 pixels      */
-#define LD_GLOW_STEP  8                 /* measured: every 8th pixel, row */
+#define LD_GLOW_STEP  2                 /* measured: every 2nd row (all its pixels) */
+#define LD_GLOW_KEY   8                 /* the key: every 8th pixel of every 8th row */
 #define LD_GLOW_EVMAX 15                /* the scan exposure: tenths of a stop at most */
 
 typedef struct {
-    int w, h, gw, gh;
+    int w, h;
+    int fw, fh, cw, ch;                 /* the 4 px and the 8 px grids  */
     int thr;                            /* threshold, linear Q12        */
-    uint32_t *acc;                      /* excess sums, then the spread grid (Q12) */
+    uint8_t *f;                         /* 4 px: source, then its spread (~3 px) */
+    uint8_t *c1, *c2;                   /* 8 px: spread ~8 px, ~30 px   */
+    uint16_t *row;                      /* sums of the 4 px cell row being measured */
+    uint8_t src[256];                   /* source of a Y' level, 0..255 */
     int32_t lsum;                       /* sum of log2(light) Q8: at most 3402 x 330000 samples, fits */
     uint32_t nsum, nhot;                /* samples, samples above thr   */
     int any;                            /* any glow at all              */
@@ -43,19 +55,19 @@ typedef struct {
 /* memory ld_glow_begin needs for a picture w x h */
 size_t ld_glow_bytes(int w, int h);
 
-/* thr: linear light the glow starts above, in hundredths (75 = 0.75) */
+/* thr: linear light the glow comes from, in hundredths (80 = 0.8) */
 void ld_glow_begin(ld_glow *G, void *mem, int w, int h, int thr);
 
-/* one measured row (y a multiple of LD_GLOW_STEP): its words U Y0 V Y1 */
+/* one measured row (y even, every one in order): its words U Y0 V Y1 */
 void ld_glow_row(ld_glow *G, const uint32_t *words, int y);
 
-/* after the last row: spread the grid, work out the key */
+/* after the last row: the spreads, the key */
 void ld_glow_end(ld_glow *G);
 
 /*
  * The glow into `pairs` words of row y from column x0 (even), in place,
- * before the LUT: amount in hundredths (35 = 0.35). Does nothing where no
- * cell about the row glows.
+ * before the LUT: amount 0..100 (50 medium, 100 strong). Does nothing
+ * where no cell about the place glows.
  */
 void ld_glow_span(const ld_glow *G, uint32_t *words, int x0, int pairs, int y, int amount);
 
