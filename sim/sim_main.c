@@ -443,6 +443,10 @@ int main(int argc, char **argv)
             msleep(100);
             CHECK(log_has("photo IMG_0031: Warm Test, ") && log_has("photo IMG_0032: Warm Test +halation"),
                   "each as shot: IMG_0031 without, IMG_0032 with halation");
+            CHECK(log_has(" s (halation ") && !log_has("IMG_0031: Warm Test, 1024x640, 0.0 s (halation"),
+                  "the log gives the halation's own time, only with halation");
+            CHECK(ld_glow_bytes(5616, 3744) < 200 * 1024,
+                  "halation memory for 5616 x 3744: %u KB (was 1928 KB)", (unsigned)(ld_glow_bytes(5616, 3744) / 1024));
             dv = (int)(int8_t)b[((size_t)cy * W + near_x) * 2 + 2] - (int)(int8_t)a[((size_t)cy * W + near_x) * 2 + 2];
             CHECK(dv >= 2 && b[((size_t)cy * W + near_x) * 2 + 1] >= a[((size_t)cy * W + near_x) * 2 + 1],
                   "8 px beside the window: redder (Cr +%d) and no darker", dv);

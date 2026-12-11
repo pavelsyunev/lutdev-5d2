@@ -69,6 +69,7 @@ void FIO_FindClose(struct fio_dirent *d) { closedir(d->d); free(d); }
 struct file_info convert_fio_file_info(struct fio_file *f) { struct file_info i; memcpy(i.name, f->name, sizeof i.name); i.mode = f->mode; return i; }
 
 int get_ms_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
+uint64_t get_us_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)(t.tv_nsec / 1000); }
 void msleep(int ms) { usleep((useconds_t)ms * 1000); }
 typedef struct { void (*fn)(void *); void *arg; } tstart;
 static void *trun(void *p) { tstart t = *(tstart *)p; free(p); t.fn(t.arg); return 0; }

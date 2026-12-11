@@ -676,6 +676,16 @@ static int  direct_num = -1;             /* and its file number (-1 not known) *
 
 static ld_lut lut_photo;                  /* lut_now with this photo's scan exposure */
 
+/* the picture's rows for the glow's rolling grids (ld_glow_rowfn) */
+typedef struct { uintptr_t top, bottom; int w, h; } ld_rows;
+static const uint32_t *ld_glow_rows(void *ctx, int y)
+{
+    const ld_rows *R = (const ld_rows *)ctx;
+    return (const uint32_t *)ld_row_addr(R->top, R->bottom, R->w, R->h, y);
+}
+
+static uint32_t hal_us;                  /* this photo's time in the glow, us */
+
 static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatile int *stop)
 {
     uint8_t *scr;
@@ -685,6 +695,8 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
     ld_frame fr;
     ld_frame_cfg fc;
     ld_glow gl;
+    ld_rows rows;
+    uint32_t t0;
     const ld_grain *G;
     const ld_lut *L = &lut_now;
     ld_shot me = job;                        /* this photo's note */
@@ -714,7 +726,8 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
             ld_frame_init(&fr, fmem, w, h, &fc);
         }
     }
-    if (use_hal || use_scan) gmem = malloc(ld_glow_bytes(w, h));   /* 1.0.1: about 2 MB */
+    hal_us = 0;
+    if (use_hal || use_scan) gmem = malloc(ld_glow_bytes(w, h));   /* 1.0.1: about 170 KB */
     if (!gmem && (use_hal || use_scan)) { hal_nomem = 1; use_hal = 0; use_scan = 0; } else hal_nomem = 0;
     ld_yuv_cache_clear(cache, LD_CC_BITS);
     take_semaphore(lut_sem, 0);
@@ -723,10 +736,13 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
     if (gmem) {
         /* the picture measured first (1.0.1: every pixel of every 2nd
          * row): where it glows, and how bright the frame is */
-        ld_glow_begin(&gl, gmem, w, h, cfg_hal_thr);
+        rows.top = top; rows.bottom = bottom; rows.w = w; rows.h = h;
+        t0 = get_us_clock();
+        ld_glow_begin(&gl, gmem, w, h, cfg_hal_thr, ld_glow_rows, &rows);
         for (y = 0; y < h && !*stop; y += LD_GLOW_STEP)
             ld_glow_row(&gl, (const uint32_t *)ld_row_addr(top, bottom, w, h, y), y);
         ld_glow_end(&gl);
+        if (use_hal) hal_us = get_us_clock() - t0;
         if (use_scan) ev = ld_glow_scan_ev(&gl, cfg_scan_key, cfg_scan_max);
         if (ev > 0) { ld_glow_expose_lut(&lut_photo, &lut_now, ev); L = &lut_photo; }
         if (!use_hal || !gl.any) { free(gmem); gmem = 0; }
@@ -745,7 +761,11 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
             int pairs = (w - x) / 2 < LD_PIECE ? (w - x) / 2 : LD_PIECE;
             uint32_t *src = (uint32_t *)(base + (uintptr_t)x * 2u);
             memcpy(piece, src, (size_t)pairs * 4);
-            if (gmem) ld_glow_span(&gl, piece, x, pairs, y, cfg_hal_amount);
+            if (gmem) {
+                t0 = get_us_clock();
+                ld_glow_span(&gl, piece, x, pairs, y, cfg_hal_amount);
+                hal_us += get_us_clock() - t0;
+            }
             ld_yuv_span2(L, fmem ? &fr : 0, G, piece, x, pairs, y, scr, cache, LD_CC_BITS);
             memcpy(src, piece, (size_t)pairs * 4);
         }
@@ -765,7 +785,13 @@ static void ld_direct_after(int rc, int ms, int w, int h)
     char img[16];
     if (direct_num >= 0) snprintf(img, sizeof img, " IMG_%04d", direct_num); else img[0] = 0;
     switch (rc) {
-    case 0:  ld_log("photo%s: %s, %dx%d, %d.%d s", img, direct_what, w, h, ms / 1000, ms / 100 % 10); break;
+    case 0:
+        if (hal_us) {
+            int hm = (int)((hal_us + 50000u) / 100000u);    /* tenths of a second */
+            ld_log("photo%s: %s, %dx%d, %d.%d s (halation %d.%d s)", img, direct_what, w, h,
+                   ms / 1000, ms / 100 % 10, hm / 10, hm % 10);
+        } else ld_log("photo%s: %s, %dx%d, %d.%d s", img, direct_what, w, h, ms / 1000, ms / 100 % 10);
+        break;
     case -2: ld_log("photo left as shot: the LUT did not load"); break;
     case -3: ld_log("photo left as shot: no memory"); break;
     case LD_DIRECT_TIMEOUT: ld_log("photo only partly done: Canon would not wait longer (%d s)", ms / 1000); break;

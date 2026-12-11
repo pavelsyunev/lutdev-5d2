@@ -12,8 +12,12 @@
  * One measuring pass before the LUT reads every pixel of every second row:
  * each 4 x 4-pixel cell gets its source, (light above the threshold)^2,
  * 0..255. Three spreads are made of it: one [1 2 1] pass on the 4 px grid
- * (about 3 px), and on an 8 px grid two passes (about 8 px) and 28 passes
- * (about 30 px), mixed 0.6 / 0.32 / 0.08. Each pixel takes the mix at its
+ * (about 3 px), two on an 8 px grid (about 8 px) and seven on a 16 px
+ * grid (about 30 px), mixed 0.6 / 0.32 / 0.08. Only the 16 px grid is
+ * kept whole (82 KB); the 4 px and 8 px ones roll down the picture with
+ * the colouring, 16 rows each, measured again from the rows just ahead
+ * (still as shot) where the 16 px grid saw light: about 170 KB in all
+ * for 5616 x 3744, where the first 1.0.1 build took 2 MB. Each pixel takes the mix at its
  * place less its own source, times how dark it is (none from 0.8 of
  * white up), times the amount, tinted warm (red 1, green 0.42, blue 0.15)
  * and added to the light. Every 8th pixel of every 8th row also gives the
@@ -37,16 +41,29 @@
 #define LD_GLOW_KEY   8                 /* the key: every 8th pixel of every 8th row */
 #define LD_GLOW_EVMAX 15                /* the scan exposure: tenths of a stop at most */
 
+/* a measured row's words, y from 0 down (the picture as shot, below the coloured rows) */
+typedef const uint32_t *(*ld_glow_rowfn)(void *ctx, int y);
+
 typedef struct {
     int w, h;
-    int fw, fh, cw, ch;                 /* the 4 px and the 8 px grids  */
+    int fw, fh, cw, ch, ww, wh;         /* the 4 px, 8 px and 16 px grids */
     int thr;                            /* threshold, linear Q12        */
-    uint8_t *f;                         /* 4 px: source, then its spread (~3 px) */
-    uint8_t *c1, *c2;                   /* 8 px: spread ~8 px, ~30 px   */
+    ld_glow_rowfn rowfn;                /* the picture's rows, for the rolling grids */
+    void *ctx;
+    uint8_t *c2;                        /* 16 px, whole: spread ~30 px  */
+    uint8_t *band;                      /* 16 px rows with any light    */
     uint16_t *row;                      /* sums of the 4 px cell row being measured */
+    uint32_t *wsum;                     /* sums of the 16 px cell row being measured */
+    int wrows;
+    uint8_t *raw, *rawprev, *rawm, *base;   /* one row each              */
+    uint8_t *fH, *fS;                   /* 4 px rolling: across, done (~3 px) */
+    uint8_t *bH, *pH, *p2;              /* 8 px rolling: 2 passes (~8 px) */
+    int raw_next, f_done, c_done, cur_y;
+    const uint8_t *fr0, *fr1, *cr0, *cr1;   /* the rows about cur_y     */
+    int ffy, cfy;
     uint8_t src[256];                   /* source of a Y' level, 0..255 */
     int32_t lsum;                       /* sum of log2(light) Q8: at most 3402 x 330000 samples, fits */
-    uint32_t nsum, nhot;                /* samples, samples above thr   */
+    uint32_t nsum, nhot;                /* samples, 4 px cells with light */
     int any;                            /* any glow at all              */
     int key_lg;                         /* log2 of the log-average light, Q8 */
     int key_q12;                        /* the log-average light, Q12   */
@@ -55,8 +72,12 @@ typedef struct {
 /* memory ld_glow_begin needs for a picture w x h */
 size_t ld_glow_bytes(int w, int h);
 
-/* thr: linear light the glow comes from, in hundredths (80 = 0.8) */
-void ld_glow_begin(ld_glow *G, void *mem, int w, int h, int thr);
+/*
+ * thr: linear light the glow comes from, in hundredths (80 = 0.8).
+ * rowfn(ctx, y): row y of the picture, read again while it is coloured,
+ * a few rows ahead of the one being coloured.
+ */
+void ld_glow_begin(ld_glow *G, void *mem, int w, int h, int thr, ld_glow_rowfn rowfn, void *ctx);
 
 /* one measured row (y even, every one in order): its words U Y0 V Y1 */
 void ld_glow_row(ld_glow *G, const uint32_t *words, int y);
@@ -67,9 +88,10 @@ void ld_glow_end(ld_glow *G);
 /*
  * The glow into `pairs` words of row y from column x0 (even), in place,
  * before the LUT: amount 0..100 (50 medium, 100 strong). Does nothing
- * where no cell about the place glows.
+ * where no cell about the place glows. Rows top down, each row before
+ * the picture's rows below it are changed.
  */
-void ld_glow_span(const ld_glow *G, uint32_t *words, int x0, int pairs, int y, int amount);
+void ld_glow_span(ld_glow *G, uint32_t *words, int x0, int pairs, int y, int amount);
 
 /*
  * The scanner's exposure for this frame, in tenths of a stop: brings the
