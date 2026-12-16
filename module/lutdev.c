@@ -34,6 +34,9 @@
  * 1.0.1: halation from near-clipped light only, a dense warm line along the
  * edge where it meets dark, nothing on daylight frames without clipped light
  * (engine/ld_glow.c); HALATION_AMOUNT 50 (medium, 100 strong), FROM 80.
+ * 1.0.2: the same halation, byte for byte, in about a sixth to a third
+ * fewer ARM instructions: each grid blended down once a row, 8 px stretches
+ * that round to nothing skipped, the colour step lighter.
  *
  * Beta 16: only this way. The background developer of betas 1-15 (its
  * JPEG decoder and encoder, the queue on the card, the screen preview) is
@@ -46,7 +49,7 @@
  *
  * GPL v2, same as Magic Lantern.
  */
-#define LD_VERSION "1.0.1"
+#define LD_VERSION "1.0.2"
 
 #ifndef LD_SIM
 #include <dryos.h>

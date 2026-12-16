@@ -1,10 +1,16 @@
-# lutdev for the Canon EOS 5D Mark II (1.0.1)
+# lutdev for the Canon EOS 5D Mark II (1.0.2)
 
 A Magic Lantern module that puts your own 3D LUT (`.cube`), a Pixelmator Pro Fade, a fine film grain and a film-scan frame into every JPEG L, inside the camera, before the camera writes it. When the card lamp goes off, the photo on the card has your look, at full size, with Canon's EXIF and thumbnail.
 
 ## How
 
 Canon develops a shot into YUV 4:2:2 in memory (U Y0 V Y1, chroma signed; top half at 0x5CAFCE80, bottom half at 0x5E000000, pitch 11232) and hands it to its hardware JPEG encoder through `sdfExecuteYuvToJpegPath` (/F at ROM FF888884, the top half's address in r0, the size in r3, 0 = L; /R at FF8867A0 with the bottom half's). `module/ld_direct.c` hooks both with ML's `patch_hook_function` (only on a 5D Mark II 2.1.2 with the expected instructions) and holds Canon's task at /F while `module/lutdev.c` (`ld_direct_work`) puts the LUT, frame and grain into the picture in place with `engine/ld_yuv.c` (`ld_yuv_span2`: keys in Y/Cb/Cr, a colour cache of 4096 results, runs without per-pixel frame or grain tests; byte-identical to the reference). Then Canon encodes and writes the photo, thumbnail included. 20-30 s a photo alone with grain and frame on the camera's ARM946 (about 156 MHz), 35-55 s each in a series while Canon develops the next one (beta 20 log: 57 photos, median 40 s); 1.5 s without a LUT. Canon is never held longer than 120 s; anything unexpected leaves the photo as shot. Found with ten debug builds: notes in `research/jpcore_5d2.md`, their code in `research/spy/`.
+
+## 1.0.2
+
+- **Halation, faster, the same picture.** Every photo comes out byte for byte as in 1.0.1, with less work: each of the three grids is blended down to the row once (in the live 16 px columns only), so a pair only blends across, its place in each grid stepping by a constant; an 8 px stretch whose largest possible glow rounds to 0 is skipped; the colour step works the pair's chroma once and clamps by a table.
+- Counted as ARM946 instructions (built as for the camera, run under qemu-arm) on three full photos from the card: 16 % fewer on a morning frame, 15 % on an HP5 frame, 31 % on a night frame with many lamps. On the camera that should be about 4.0 s instead of 4.8 for the morning frame alone and about a third less halation time at night; the log's `(halation ... s)` will show it.
+- Tests: simulator 104, hooks 19, engine identical to the reference; halation output identical to 1.0.1 on five photos from the card, and the ARM build identical to the host.
 
 ## 1.0.1
 
@@ -98,4 +104,4 @@ cc -O2 -DLD_YUV_REF -Iengine sim/yuv_eq.c engine/ld_yuv.c engine/ld_lut.c engine
 
 User guide (Russian): `README_RU.md`. GPL v2. Not affiliated with Canon Inc. No warranty.
 
-`lutdev.mo` SHA-256: `de8c9702fa72f1d952eeddc993d026fbbc1d175e168f058741f786e997a6380d`
+`lutdev.mo` SHA-256: `2ca27fec7302338c613f3a7f694b9149a764b339b2ec24fbc6005e8b5b9a4dfe`

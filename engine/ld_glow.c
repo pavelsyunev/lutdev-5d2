@@ -29,6 +29,7 @@ size_t ld_glow_bytes(int w, int h)
          + (size_t)ww * wh + (size_t)wh                    /* the wide grid, its bands */
          + 3 * (size_t)fw + (size_t)cw                     /* raw rows, a coarse row */
          + 2 * (size_t)RING * fw + 3 * (size_t)RING * cw   /* the rolling grids */
+         + 2 * ((size_t)fw + cw + ww + 3) + (size_t)ww   /* a row of each grid blended, the live map */
          + 64;
 }
 
@@ -54,7 +55,13 @@ void ld_glow_begin(ld_glow *G, void *mem, int w, int h, int thr, ld_glow_rowfn r
     G->fS = m;                      m += (size_t)RING * G->fw;
     G->bH = m;                      m += (size_t)RING * G->cw;
     G->pH = m;                      m += (size_t)RING * G->cw;
-    G->p2 = m;
+    G->p2 = m;                      m += (size_t)RING * G->cw;
+    m = (uint8_t *)(((uintptr_t)m + 1) & ~(uintptr_t)1);
+    G->vf = (uint16_t *)m;          m += 2 * ((size_t)G->fw + 1);
+    G->vc = (uint16_t *)m;          m += 2 * ((size_t)G->cw + 1);
+    G->vw = (uint16_t *)m;          m += 2 * ((size_t)G->ww + 1);
+    G->live = m;
+    G->live_jc = -1;
     memset(G->row, 0, (size_t)G->fw * sizeof(uint16_t));
     memset(G->wsum, 0, (size_t)G->ww * sizeof(uint32_t));
     memset(G->band, 0, G->wh);
@@ -163,7 +170,7 @@ static int exp2_q12(int32_t q)
 
 static void rolling_reset(ld_glow *G)
 {
-    G->raw_next = 0; G->f_done = 0; G->c_done = 0; G->cur_y = -1;
+    G->raw_next = 0; G->f_done = 0; G->c_done = 0; G->cur_y = -1; G->live_jc = -1;
 }
 
 void ld_glow_end(ld_glow *G)
@@ -266,88 +273,141 @@ static void glow_line(ld_glow *G, int y)
     G->fr0 = G->fS + (size_t)(j0 % RING) * G->fw; G->fr1 = G->fS + (size_t)(j1 % RING) * G->fw;
     G->cr0 = G->p2 + (size_t)(k0 % RING) * G->cw; G->cr1 = G->p2 + (size_t)(k1 % RING) * G->cw;
     G->cur_y = y;
+    {
+        /* the 16 px columns with anything about them (their 3 x 3 cells), once a band */
+        int jc = y / WC, i, any = 0;
+        if (jc != G->live_jc) {
+            int b0 = jc > 0 ? jc - 1 : jc, b1 = jc + 1 < G->wh ? jc + 1 : jc;
+            const uint8_t *q0 = G->c2 + (size_t)b0 * G->ww, *q1 = G->c2 + (size_t)jc * G->ww, *q2 = G->c2 + (size_t)b1 * G->ww;
+            for (i = 0; i < G->ww; i++) {
+                int a0 = i > 0 ? i - 1 : i, a1 = i + 1 < G->ww ? i + 1 : i;
+                G->live[i] = (uint8_t)((q0[a0] | q0[i] | q0[a1] | q1[a0] | q1[i] | q1[a1] | q2[a0] | q2[i] | q2[a1]) != 0);
+            }
+            G->live_jc = jc;
+        }
+        for (i = 0; i < G->ww; i++) any |= G->live[i];
+        G->line_any = any;
+        /*
+         * Each grid blended down to this row, once: a pair then only blends
+         * across, and the sum is the same as the bilinear one (down then
+         * across, the same products). One more value past the end, as the
+         * last: the clamped edge needs no test.
+         */
+        if (any) {
+            /*
+             * Only about the live columns: the pairs of column ic read cells
+             * 4ic-1 .. 4ic+4 (4 px), 2ic-1 .. 2ic+2 (8 px), ic-1 .. ic+1 (16 px).
+             */
+            int w0, w1, wfy, ffy = G->ffy, cfy = G->cfy;
+            const uint8_t *g0, *g1, *f0 = G->fr0, *f1 = G->fr1, *c0 = G->cr0, *c1 = G->cr1;
+            rows_at(y, WC, G->wh, &w0, &w1, &wfy);
+            g0 = G->c2 + (size_t)w0 * G->ww; g1 = G->c2 + (size_t)w1 * G->ww;
+            for (i = 0; i < G->ww; i++) {
+                int a, b, k;
+                if (!G->live[i]) continue;
+                a = i - 1 < 0 ? 0 : i - 1; b = i + 1 < G->ww ? i + 1 : G->ww - 1;
+                for (k = a; k <= b; k++) G->vw[k] = (uint16_t)(g0[k] * (256 - wfy) + g1[k] * wfy);
+                a = 4 * i - 1 < 0 ? 0 : 4 * i - 1; b = 4 * i + 4 < G->fw ? 4 * i + 4 : G->fw - 1;
+                for (k = a; k <= b; k++) G->vf[k] = (uint16_t)(f0[k] * (256 - ffy) + f1[k] * ffy);
+                a = 2 * i - 1 < 0 ? 0 : 2 * i - 1; b = 2 * i + 2 < G->cw ? 2 * i + 2 : G->cw - 1;
+                for (k = a; k <= b; k++) G->vc[k] = (uint16_t)(c0[k] * (256 - cfy) + c1[k] * cfy);
+            }
+            G->vf[G->fw] = G->vf[G->fw - 1];   /* the last cell's neighbour: itself */
+            G->vc[G->cw] = G->vc[G->cw - 1];
+            G->vw[G->ww] = G->vw[G->ww - 1];
+        }
+    }
 }
 
-static inline int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
-
-/* bilinear between two grid rows, cells `cell` px wide, at x: the value x 256 */
-static inline int rows_mix(const uint8_t *r0, const uint8_t *r1, int gw, int cell, int x2, int fy)
+/* v clamped to 0..255 for v in -256..511: clamp_t[v + 256] */
+static uint8_t clamp_t[768];
+static int clamp_ok;
+static void clamp_init(void)
 {
-    int gx = (x2 - cell + 1) * 128 / cell, i0, i1, fx;
-    if (gx < 0) gx = 0;
-    i0 = gx >> 8; fx = gx & 255;
-    if (i0 >= gw - 1) { i0 = gw - 1; fx = 0; }
-    i1 = i0 + 1 < gw ? i0 + 1 : i0;
-    return ((r0[i0] * (256 - fx) + r0[i1] * fx) * (256 - fy) + (r1[i0] * (256 - fx) + r1[i1] * fx) * fy) >> 8;
+    int i;
+    for (i = 0; i < 768; i++) clamp_t[i] = (uint8_t)(i < 256 ? 0 : i > 511 ? 255 : i - 256);
+    clamp_ok = 1;
 }
 
-/* bilinear on a whole grid of cells `cell` px wide, at (x, y): the value x 256 */
-static inline int grid_at(const uint8_t *g, int gw, int gh, int cell, int x2, int y2)
+/* across one blended row: v at gx (cell index x 256), the value x 256 */
+static inline int across(const uint16_t *v, int gx)
 {
-    int j0, j1, fy;
-    rows_at(y2 / 2, cell, gh, &j0, &j1, &fy);
-    return rows_mix(g + (size_t)j0 * gw, g + (size_t)j1 * gw, gw, cell, x2, fy);
+    int i = gx >> 8, f = gx & 255;
+    return (v[i] * (256 - f) + v[i + 1] * f) >> 8;
 }
+
+/* one pixel of a pair with glow `mix` (0..65280) added in linear light: its R, G, B */
+#define GLOW_PX(Yk, mixk, R, Gc, B) do {                                        \
+        R = cl[(Yk) + dr]; Gc = cl[(Yk) - dg]; B = cl[(Yk) + db];               \
+        if (mixk) {                                                             \
+            uint32_t mx = (uint32_t)(mixk);                                     \
+            int lr = lin8[R] + (int)((mx * (uint32_t)kr) >> 16);                \
+            int lg = lin8[Gc] + (int)((mx * (uint32_t)kg) >> 16);               \
+            int lb = lin8[B] + (int)((mx * (uint32_t)kb) >> 16);                \
+            R = enc[lr > 4096 ? 4096 : lr];                                     \
+            Gc = enc[lg > 4096 ? 4096 : lg];                                    \
+            B = enc[lb > 4096 ? 4096 : lb];                                     \
+        }                                                                       \
+    } while (0)
 
 void ld_glow_span(ld_glow *G, uint32_t *words, int x0, int pairs, int y, int amount)
 {
-    int p, kr, kg, kb, jc, wide;
-    const uint8_t *S = G->src;
+    int p, kr, kg, kb, P0;
+    const uint8_t *S, *live, *cl;
+    const uint16_t *vf, *vc, *vw;
     if (!G->any || amount <= 0) return;
     if (amount > 100) amount = 100;
+    if (!clamp_ok) clamp_init();
     if (y != G->cur_y) glow_line(G, y);         /* every row, before it is coloured */
+    if (!G->line_any) return;
     /* added light, Q12 = g (0..255) x dark (0..256) x amount/25 x tint; kr in 1/65536 */
     kr = amount * 16448 / 100;                  /* 4096 x 65536 / (255 x 256 x 25) = 164.48 */
     kg = kr * 42 / 100;
     kb = kr * 15 / 100;
-    jc = y / WC;
+    /* all in locals: the stores into words[] need not make the compiler read G again */
+    S = G->src; live = G->live; vf = G->vf; vc = G->vc; vw = G->vw; cl = clamp_t + 256;
+    P0 = x0 / 2;                                /* the row's pair index of p = 0 */
     for (p = 0; p < pairs; p++) {
-        int x = x0 + 2 * p, k, mix[2], any = 0;
+        int P = P0 + p, Y0, Y1, m, m0, m1;
         uint32_t wv;
-        int U, V, Yv[2], r[2], g[2], bb[2];
-        if (!(p & 3)) {                         /* each 8 px stretch: anything about it? */
-            int ic = x / WC, a0 = ic > 0 ? ic - 1 : ic, a1 = ic + 1 < G->ww ? ic + 1 : ic;
-            int b0 = jc > 0 ? jc - 1 : jc, b1 = jc + 1 < G->wh ? jc + 1 : jc;
-            const uint8_t *q0 = G->c2 + (size_t)b0 * G->ww, *q1 = G->c2 + (size_t)jc * G->ww, *q2 = G->c2 + (size_t)b1 * G->ww;
-            wide = q0[a0] | q0[ic] | q0[a1] | q1[a0] | q1[ic] | q1[a1] | q2[a0] | q2[ic] | q2[a1];
-            if (!wide) { p += 3; continue; }
+        if (!(p & 3)) {                         /* each 8 px stretch: */
+            int a, b, k, mf = 0, mc = 0, mw = 0;
+            if (!live[P >> 3]) { p += 3; continue; }        /* nothing about it (16 px = 8 pairs) */
+            /* the most any of its 4 pairs can get: each blend across is at most its larger end */
+            a = 32 * P - 112; a = a > 0 ? a >> 8 : 0; b = ((32 * (P + 3) - 112) >> 8) + 1;
+            for (k = a; k <= b; k++) if (vw[k] > mw) mw = vw[k];
+            a = 128 * P - 64; a = a > 0 ? a >> 8 : 0; b = ((128 * (P + 3) - 64) >> 8) + 1;
+            for (k = a; k <= b; k++) if (vf[k] > mf) mf = vf[k];
+            a = 64 * P - 96; a = a > 0 ? a >> 8 : 0; b = ((64 * (P + 3) - 96) >> 8) + 1;
+            for (k = a; k <= b; k++) if (vc[k] > mc) mc = vc[k];
+            if ((154 * mf + 82 * mc + 20 * mw) >> 16 == 0) { p += 3; continue; }   /* rounds to nothing */
         }
         wv = words[p];
-        Yv[0] = (wv >> 8) & 0xFF; Yv[1] = wv >> 24;
-        if (glow_dark[Yv[0]] == 0 && glow_dark[Yv[1]] == 0) continue;   /* bright: nothing shows */
+        Y0 = (wv >> 8) & 0xFF; Y1 = wv >> 24;
+        if (glow_dark[Y0] == 0 && glow_dark[Y1] == 0) continue;   /* bright: nothing shows */
         {
-            int x2 = 2 * x + 1;                     /* the pair's centre, doubled */
-            int m = 154 * rows_mix(G->fr0, G->fr1, G->fw, FC, x2, G->ffy)
-                  + 82 * rows_mix(G->cr0, G->cr1, G->cw, CC, x2, G->cfy)
-                  + 20 * grid_at(G->c2, G->ww, G->wh, WC, x2, 2 * y);
+            /* the pair's centre in each grid, cell x 256: (2x + 1 - cell + 1) x 128 / cell */
+            int gf = 128 * P - 64, gc = 64 * P - 96, gw = 32 * P - 112;
+            m = 154 * across(vf, gf > 0 ? gf : 0)
+              + 82 * across(vc, gc > 0 ? gc : 0)
+              + 20 * across(vw, gw > 0 ? gw : 0);
             m >>= 16;                               /* 0..255 */
-            for (k = 0; k < 2; k++) {
-                int gv = m - S[Yv[k]];              /* nothing on the light itself */
-                mix[k] = gv > 0 ? gv * glow_dark[Yv[k]] : 0;    /* 0..65280 */
-                any |= mix[k];
-            }
         }
-        if (!any) continue;
-        U = (int8_t)(wv & 0xFF); V = (int8_t)((wv >> 16) & 0xFF);
-        for (k = 0; k < 2; k++) {
-            int R = clamp8(Yv[k] + ((1436 * V + 512) >> 10));
-            int Gc = clamp8(Yv[k] - ((352 * U + 731 * V + 512) >> 10));
-            int B = clamp8(Yv[k] + ((1815 * U + 512) >> 10));
-            if (mix[k]) {
-                int lr = lin8[R] + (int)(((uint32_t)mix[k] * (uint32_t)kr) >> 16);
-                int lgc = lin8[Gc] + (int)(((uint32_t)mix[k] * (uint32_t)kg) >> 16);
-                int lb = lin8[B] + (int)(((uint32_t)mix[k] * (uint32_t)kb) >> 16);
-                R = enc[lr > 4096 ? 4096 : lr];
-                Gc = enc[lgc > 4096 ? 4096 : lgc];
-                B = enc[lb > 4096 ? 4096 : lb];
-            }
-            r[k] = R; g[k] = Gc; bb[k] = B;
-        }
+        m0 = m - S[Y0]; m0 = m0 > 0 ? m0 * glow_dark[Y0] : 0;   /* nothing on the light itself; 0..65280 */
+        m1 = m - S[Y1]; m1 = m1 > 0 ? m1 * glow_dark[Y1] : 0;
+        if (!(m0 | m1)) continue;
         {
-            int y0 = clamp8((306 * r[0] + 601 * g[0] + 117 * bb[0] + 512) >> 10);
-            int y1 = clamp8((306 * r[1] + 601 * g[1] + 117 * bb[1] + 512) >> 10);
-            int cb = (-173 * (r[0] + r[1]) - 339 * (g[0] + g[1]) + 512 * (bb[0] + bb[1]) + 1024) >> 11;
-            int cr = (512 * (r[0] + r[1]) - 429 * (g[0] + g[1]) - 83 * (bb[0] + bb[1]) + 1024) >> 11;
+            int U = (int8_t)(wv & 0xFF), V = (int8_t)((wv >> 16) & 0xFF);
+            /* the pair's chroma, once: Y + these stay in -179..433 */
+            int dr = (1436 * V + 512) >> 10, dg = (352 * U + 731 * V + 512) >> 10, db = (1815 * U + 512) >> 10;
+            int r0, g0, b0, r1, g1, b1, y0, y1, cb, cr;
+            GLOW_PX(Y0, m0, r0, g0, b0);
+            GLOW_PX(Y1, m1, r1, g1, b1);
+            /* weights summing to 1024 over 0..255: 0..255, nothing to clamp */
+            y0 = (306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10;
+            y1 = (306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10;
+            cb = (-173 * (r0 + r1) - 339 * (g0 + g1) + 512 * (b0 + b1) + 1024) >> 11;
+            cr = (512 * (r0 + r1) - 429 * (g0 + g1) - 83 * (b0 + b1) + 1024) >> 11;
             cb = cb < -128 ? -128 : cb > 127 ? 127 : cb;
             cr = cr < -128 ? -128 : cr > 127 ? 127 : cr;
             words[p] = (uint32_t)(uint8_t)cb | (uint32_t)y0 << 8 | (uint32_t)(uint8_t)cr << 16 | (uint32_t)y1 << 24;
