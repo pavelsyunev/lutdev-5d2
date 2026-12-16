@@ -3,6 +3,7 @@
 #
 #   ./build.sh /path/to/magiclantern_simplified   (checked out at ed3e7c0)
 #   LD_DIAG=1 ./build.sh ...   diagnostic build logging Canon's JPEG calls (card_diag/)
+#   LD_BENCH=1 ./build.sh ...  bench build: CPU and memory measured once, each photo's steps timed (card_bench/)
 #
 # Copies module/ into the Magic Lantern tree as modules/lutdev, builds ML's
 # 5D2.212 symbol list, builds the module, checks every symbol it imports is
@@ -13,6 +14,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 OUT="$HERE/card"
 DIAG=""
 if [ -n "${LD_DIAG:-}" ]; then DIAG="LD_DIAG=1"; OUT="$HERE/card_diag"; echo "diagnostic build (LD_DIAG)"; fi
+if [ -n "${LD_BENCH:-}" ]; then DIAG="LD_BENCH=1"; OUT="$HERE/card_bench"; echo "bench build (LD_BENCH)"; fi
 
 rm -rf "$ML/modules/lutdev"
 cp -r "$HERE/module" "$ML/modules/lutdev"

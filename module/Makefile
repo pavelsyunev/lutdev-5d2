@@ -20,6 +20,9 @@ CFLAGS += -I$(LD_ENGINE)
 ifdef LD_DIAG
 CFLAGS += -DLD_DIAG
 endif
+ifdef LD_BENCH
+CFLAGS += -DLD_BENCH
+endif
 
 # The engine is built without ML's -ffast-math / -fsingle-precision-constant,
 # and its per-pixel files at -O2 (at -Os gcc calls __aeabi_idiv even for

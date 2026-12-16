@@ -37,6 +37,12 @@
  * 1.0.2: the same halation, byte for byte, in about a sixth to a third
  * fewer ARM instructions: each grid blended down once a row, 8 px stretches
  * that round to nothing skipped, the colour step lighter.
+ * 1.0.3: the same photos, byte for byte, faster (the 1.0.2-bench build
+ * measured the camera: ARM946E-S about 160 MHz, 8 KB caches, 4 KB TCMs
+ * Canon's own, RAM cached, a miss ~200 ns; the LUT pass 80-85 % of a
+ * photo): rows coloured in place (no copies in and out), a colour cache of
+ * 8192 sets of two (128 KB) in place of 4096 of one, and the grain loop by
+ * hand in ARM code (engine/ld_yuv.c, yuv_run_g13_asm).
  *
  * Beta 16: only this way. The background developer of betas 1-15 (its
  * JPEG decoder and encoder, the queue on the card, the screen preview) is
@@ -49,7 +55,11 @@
  *
  * GPL v2, same as Magic Lantern.
  */
-#define LD_VERSION "1.0.2"
+#ifdef LD_BENCH
+#define LD_VERSION "1.0.3-bench"
+#else
+#define LD_VERSION "1.0.3"
+#endif
 
 #ifndef LD_SIM
 #include <dryos.h>
@@ -538,7 +548,7 @@ static void ld_make_grain(void)
  * photo as Canon made it.
  */
 #define LD_PIECE   512                  /* pairs a piece: 2 KB */
-#define LD_CC_BITS 12
+#define LD_CC_BITS 13                  /* 1.0.3: 8192 sets of two, 128 KB */
 
 /*
  * One note a shot (beta 21), taken as the file number steps at the
@@ -688,11 +698,21 @@ static const uint32_t *ld_glow_rows(void *ctx, int y)
 }
 
 static uint32_t hal_us;                  /* this photo's time in the glow, us */
+#ifdef LD_BENCH
+/* bench build: this photo's time in each step, us, and where its buffers are */
+static uint32_t b_measure, b_lut;
+static uintptr_t b_top, b_bottom, b_cache, b_lutmem, b_grain;
+#define B_T0() uint32_t bt0 = (uint32_t)get_us_clock()
+#define B_ADD(v) (v += (uint32_t)get_us_clock() - bt0)
+#else
+#define B_T0() ((void)0)
+#define B_ADD(v) ((void)0)
+#endif
 
 static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatile int *stop)
 {
     uint8_t *scr;
-    uint32_t *piece, *cache;
+    uint32_t *cache;
     int16_t *fmem = 0;
     void *gmem = 0;
     ld_frame fr;
@@ -712,14 +732,13 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
     if (sel <= 0 || sel > lut_count) return -1;
     if (ld_load_lut(lut_file[sel - 1], use_fade) != 0) return -2;
     if (use_grain) ld_make_grain();
-    scr = malloc(ld_yuv_scratch_bytes(w) + LD_PIECE * 4 + 16);
+    scr = malloc(ld_yuv_scratch_bytes(w));
     cache = malloc(ld_yuv_cache_bytes(LD_CC_BITS));
     if (!scr || !cache) {
         if (scr) free(scr);
         if (cache) free(cache);
         return -3;
     }
-    piece = (uint32_t *)(((uintptr_t)scr + ld_yuv_scratch_bytes(w) + 15) & ~(uintptr_t)15);
     if (use_frame) {
         fmem = malloc(ld_frame_bytes(w, h));
         if (fmem) {
@@ -741,11 +760,17 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
          * row): where it glows, and how bright the frame is */
         rows.top = top; rows.bottom = bottom; rows.w = w; rows.h = h;
         t0 = get_us_clock();
+#ifdef LD_BENCH
+        b_measure = 0;
+#endif
         ld_glow_begin(&gl, gmem, w, h, cfg_hal_thr, ld_glow_rows, &rows);
         for (y = 0; y < h && !*stop; y += LD_GLOW_STEP)
             ld_glow_row(&gl, (const uint32_t *)ld_row_addr(top, bottom, w, h, y), y);
         ld_glow_end(&gl);
         if (use_hal) hal_us = get_us_clock() - t0;
+#ifdef LD_BENCH
+        b_measure = (uint32_t)get_us_clock() - t0;
+#endif
         if (use_scan) ev = ld_glow_scan_ev(&gl, cfg_scan_key, cfg_scan_max);
         if (ev > 0) { ld_glow_expose_lut(&lut_photo, &lut_now, ev); L = &lut_photo; }
         if (!use_hal || !gl.any) { free(gmem); gmem = 0; }
@@ -758,19 +783,23 @@ static int ld_direct_work(uintptr_t top, uintptr_t bottom, int w, int h, volatil
                  use_hal ? " +halation" : "", sc, hal_nomem ? " (no memory for halation and scan)" : "");
     }
     ld_yuv_prepare(scr);
+#ifdef LD_BENCH
+    b_lut = 0;
+    b_top = top; b_bottom = bottom; b_cache = (uintptr_t)cache; b_lutmem = (uintptr_t)L->node;
+    b_grain = (uintptr_t)grain_mem;
+#endif
     for (y = 0; y < h && !*stop; y++) {
         uintptr_t base = ld_row_addr(top, bottom, w, h, y);
         for (x = 0; x < w; x += 2 * LD_PIECE) {
             int pairs = (w - x) / 2 < LD_PIECE ? (w - x) / 2 : LD_PIECE;
+            /* 1.0.3: in place, through the cached alias (no copy in and out) */
             uint32_t *src = (uint32_t *)(base + (uintptr_t)x * 2u);
-            memcpy(piece, src, (size_t)pairs * 4);
             if (gmem) {
                 t0 = get_us_clock();
-                ld_glow_span(&gl, piece, x, pairs, y, cfg_hal_amount);
+                ld_glow_span(&gl, src, x, pairs, y, cfg_hal_amount);
                 hal_us += get_us_clock() - t0;
             }
-            ld_yuv_span2(L, fmem ? &fr : 0, G, piece, x, pairs, y, scr, cache, LD_CC_BITS);
-            memcpy(src, piece, (size_t)pairs * 4);
+            { B_T0(); ld_yuv_span2(L, fmem ? &fr : 0, G, src, x, pairs, y, scr, cache, LD_CC_BITS); B_ADD(b_lut); }
         }
         if (!(y & 31)) photo_pct = y * 100 / h;
     }
@@ -794,6 +823,12 @@ static void ld_direct_after(int rc, int ms, int w, int h)
             ld_log("photo%s: %s, %dx%d, %d.%d s (halation %d.%d s)", img, direct_what, w, h,
                    ms / 1000, ms / 100 % 10, hm / 10, hm % 10);
         } else ld_log("photo%s: %s, %dx%d, %d.%d s", img, direct_what, w, h, ms / 1000, ms / 100 % 10);
+#ifdef LD_BENCH
+        ld_log("bench photo: measure %d ms, halation %d ms (with measure), LUT+grain+frame %d ms, all %d ms",
+               (int)(b_measure / 1000), (int)(hal_us / 1000), (int)(b_lut / 1000), ms);
+        ld_log("bench buffers: picture %08X / %08X, colour cache %08X, LUT nodes %08X, grain %08X",
+               (int)b_top, (int)b_bottom, (int)b_cache, (int)b_lutmem, (int)b_grain);
+#endif
         break;
     case -2: ld_log("photo left as shot: the LUT did not load"); break;
     case -3: ld_log("photo left as shot: no memory"); break;
@@ -1257,6 +1292,125 @@ static void ld_mono_step(void)
     if (buf) fio_free(buf);
 }
 
+#ifdef LD_BENCH
+/*
+ * Bench build only: what the CPU is and how fast its memory answers, once
+ * after start, written to the log as raw numbers. Only reads CP15 (as ML's
+ * own patch code does from a task); writes only its own buffer.
+ */
+#if defined(__arm__) && !defined(LD_SIM)
+#define CP15(op1, crn, crm, op2) ({ uint32_t v_; __asm__ volatile ("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : "=r"(v_)); v_; })
+#else
+#define CP15(op1, crn, crm, op2) 0u
+#endif
+
+static uint32_t b_rand;
+static uint32_t b_rnd(void) { b_rand = b_rand * 1664525u + 1013904223u; return b_rand >> 8; }
+
+/* a random cycle through one word in each 32-byte line of `bytes` at buf,
+ * the words holding addresses with `alias` or'ed in; then `loads` loads
+ * along it. perm: scratch of bytes/32 words. Returns us. */
+static uint32_t b_chase(uint32_t *buf, uint32_t *perm, int bytes, uint32_t alias, int loads)
+{
+    int lines = bytes / 32, i, k;
+    volatile uint32_t *q;
+    uint32_t t0, sink;
+    for (i = 0; i < lines; i++) perm[i] = (uint32_t)i;
+    for (i = lines - 1; i > 0; i--) {               /* Sattolo: one cycle through all */
+        int j = (int)(b_rnd() % (uint32_t)i);
+        uint32_t t = perm[i]; perm[i] = perm[j]; perm[j] = t;
+    }
+    for (i = 0; i < lines; i++)
+        buf[perm[i] * 8] = ((uint32_t)(uintptr_t)&buf[perm[(i + 1) % lines] * 8]) | alias;
+    sync_caches();
+    q = (volatile uint32_t *)(((uintptr_t)&buf[perm[0] * 8]) | alias);
+    t0 = (uint32_t)get_us_clock();
+    for (k = 0; k < loads; k += 8) {
+        q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q;
+        q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q; q = (volatile uint32_t *)*q;
+    }
+    t0 = (uint32_t)get_us_clock() - t0;
+    sink = (uint32_t)(uintptr_t)q;
+    buf[0] ^= sink & 0;                             /* keep q */
+    return t0;
+}
+
+/* `iters` turns of 16 register adds, a subtract and a branch: 18 instructions */
+static uint32_t b_alu(int iters)
+{
+    uint32_t t0 = (uint32_t)get_us_clock();
+#if defined(__arm__) && !defined(LD_SIM)
+    int n = iters, a = 1;
+    __asm__ volatile (
+        "1:\n"
+        "add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n"
+        "add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n"
+        "add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n"
+        "add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n add %1, %1, %1\n"
+        "subs %0, %0, #1\n bne 1b\n"
+        : "+r"(n), "+r"(a) : : "cc");
+#else
+    volatile int a = 1, k;
+    for (k = 0; k < iters * 16; k++) a += a;
+#endif
+    return (uint32_t)get_us_clock() - t0;
+}
+
+static void ld_bench(void)
+{
+    static const int sizes[] = { 2048, 4096, 8192, 16384, 32768, 65536, 262144 };
+    uint32_t *buf, *perm, t, sum = 0;
+    int i, k, n = (int)(sizeof sizes / sizeof sizes[0]);
+    uint32_t dtcm = CP15(0, c9, c1, 0), itcm = CP15(0, c9, c1, 1);
+
+    ld_log("bench cp15: id %08X cache type %08X tcm size %08X control %08X",
+           (int)CP15(0, c0, c0, 0), (int)CP15(0, c0, c0, 1), (int)CP15(0, c0, c0, 2), (int)CP15(0, c1, c0, 0));
+    ld_log("bench cp15: d-cacheable %08X i-cacheable %08X bufferable %08X data ap %08X instr ap %08X",
+           (int)CP15(0, c2, c0, 0), (int)CP15(0, c2, c0, 1), (int)CP15(0, c3, c0, 0),
+           (int)CP15(0, c5, c0, 2), (int)CP15(0, c5, c0, 3));
+    ld_log("bench cp15: regions %08X %08X %08X %08X %08X %08X %08X %08X",
+           (int)CP15(0, c6, c0, 0), (int)CP15(0, c6, c1, 0), (int)CP15(0, c6, c2, 0), (int)CP15(0, c6, c3, 0),
+           (int)CP15(0, c6, c4, 0), (int)CP15(0, c6, c5, 0), (int)CP15(0, c6, c6, 0), (int)CP15(0, c6, c7, 0));
+    ld_log("bench cp15: dtcm %08X itcm %08X", (int)dtcm, (int)itcm);
+
+    t = b_alu(500000);
+    ld_log("bench cpu: 500000 x (16 adds + subs + bne) in %d us", (int)t);
+
+    buf = malloc(1024 * 1024 + 64 * 1024);
+    if (!buf) { ld_log("bench: no 1 MB to measure memory with"); return; }
+    perm = buf + 1024 * 1024 / 4;
+    ld_log("bench buffer at %08X", (int)(uintptr_t)buf);
+    b_rand = 12345;
+    for (i = 0; i < n; i++) {
+        t = b_chase(buf, perm, sizes[i], 0, 400000);
+        ld_log("bench chase cached %d KB: 400000 loads in %d us", sizes[i] / 1024, (int)t);
+    }
+    t = b_chase(buf, perm, 262144, LD_UNCACHED_BIT, 100000);
+    ld_log("bench chase uncached 256 KB: 100000 loads in %d us", (int)t);
+    /* sequential: 1 MB read through the cache, three times; 512 KB copied */
+    sync_caches();
+    t = (uint32_t)get_us_clock();
+    for (k = 0; k < 3; k++) for (i = 0; i < 1024 * 1024 / 4; i += 8)
+        sum += buf[i] + buf[i + 1] + buf[i + 2] + buf[i + 3] + buf[i + 4] + buf[i + 5] + buf[i + 6] + buf[i + 7];
+    t = (uint32_t)get_us_clock() - t;
+    ld_log("bench read 3 MB through the cache: %d us (sum %08X)", (int)t, (int)sum);
+    t = (uint32_t)get_us_clock();
+    for (k = 0; k < 4; k++) memcpy(buf + 128 * 1024, buf, 512 * 1024);
+    t = (uint32_t)get_us_clock() - t;
+    ld_log("bench memcpy 4 x 512 KB: %d us", (int)t);
+    if (dtcm & 1) {                                  /* the data TCM, read only */
+        volatile uint32_t *d = (volatile uint32_t *)(uintptr_t)(dtcm & 0xFFFFF000u);
+        int words = 1024;                            /* 4 KB, the smallest a TCM is */
+        t = (uint32_t)get_us_clock();
+        for (k = 0; k < 200; k++) for (i = 0; i < words; i += 8)
+            sum += d[i] + d[i + 1] + d[i + 2] + d[i + 3] + d[i + 4] + d[i + 5] + d[i + 6] + d[i + 7];
+        t = (uint32_t)get_us_clock() - t;
+        ld_log("bench read 200 x 4 KB of DTCM: %d us (sum %08X)", (int)t, (int)sum);
+    }
+    free(buf);
+}
+#endif
+
 static void ld_ui_task(void *unused)
 {
     int tried_sel = -1, tried_fade = -1;
@@ -1270,6 +1424,13 @@ static void ld_ui_task(void *unused)
            lut_count, lut_sel ? lut_file[lut_sel - 1] : "OFF", grain_on ? "ON" : "OFF", frame_on ? "ON" : "OFF",
            fade_on ? "ON" : "OFF", hal_on ? "ON" : "OFF", scan_on ? "ON" : "OFF",
            direct_rc == 0 ? "ready" : direct_rc == -1 ? "not a 5D Mark II 2.1.2, nothing to do" : "hooks refused");
+#ifdef LD_BENCH
+    {
+        int tries;
+        for (tries = 0; tries < 600 && (ld_direct_busy() || !job_state_ready_to_take_pic()); tries++) msleep(100);
+        ld_bench();
+    }
+#endif
     for (;;) {
 #ifdef LD_DIAG
         ld_direct_diag_ev e;

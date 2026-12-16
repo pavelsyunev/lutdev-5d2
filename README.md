@@ -1,10 +1,22 @@
-# lutdev for the Canon EOS 5D Mark II (1.0.2)
+# lutdev for the Canon EOS 5D Mark II (1.0.3)
 
 A Magic Lantern module that puts your own 3D LUT (`.cube`), a Pixelmator Pro Fade, a fine film grain and a film-scan frame into every JPEG L, inside the camera, before the camera writes it. When the card lamp goes off, the photo on the card has your look, at full size, with Canon's EXIF and thumbnail.
 
 ## How
 
 Canon develops a shot into YUV 4:2:2 in memory (U Y0 V Y1, chroma signed; top half at 0x5CAFCE80, bottom half at 0x5E000000, pitch 11232) and hands it to its hardware JPEG encoder through `sdfExecuteYuvToJpegPath` (/F at ROM FF888884, the top half's address in r0, the size in r3, 0 = L; /R at FF8867A0 with the bottom half's). `module/ld_direct.c` hooks both with ML's `patch_hook_function` (only on a 5D Mark II 2.1.2 with the expected instructions) and holds Canon's task at /F while `module/lutdev.c` (`ld_direct_work`) puts the LUT, frame and grain into the picture in place with `engine/ld_yuv.c` (`ld_yuv_span2`: keys in Y/Cb/Cr, a colour cache of 4096 results, runs without per-pixel frame or grain tests; byte-identical to the reference). Then Canon encodes and writes the photo, thumbnail included. 20-30 s a photo alone with grain and frame on the camera's ARM946 (about 156 MHz), 35-55 s each in a series while Canon develops the next one (beta 20 log: 57 photos, median 40 s); 1.5 s without a LUT. Canon is never held longer than 120 s; anything unexpected leaves the photo as shot. Found with ten debug builds: notes in `research/jpcore_5d2.md`, their code in `research/spy/`.
+
+## 1.0.3
+
+The same photos, byte for byte, a third faster. A bench build (`LD_BENCH=1 ./build.sh`) measured the camera first: an ARM946E-S at about 160 MHz, 8 KB instruction and data caches, 4 KB TCMs that Canon uses, the picture and our buffers in cached RAM, a cache miss about 200 ns; the LUT pass took 80-85 % of a photo. So:
+
+- **Rows coloured in place**, through the cached alias: no copies in and out (1.5-1.7 s a photo).
+- **A colour cache of 8192 sets of two** (128 KB, the newer entry first) in place of 4096 of one (32 KB): a daylight frame with fine detail works out its LUT results 3.2 M times instead of 8.3 M.
+- **The grain loop by hand in ARM code** (`engine/ld_yuv.c`, `yuv_run_g13_asm`): gcc kept half the loop's state on the stack; the common path now runs straight down without a taken branch. About a third cheaper than the C loop.
+
+On the camera, singles with everything on: a window with a plant 41.7 s -> 28.1 s (-33 %), bare trees 43.9 s -> 24.7 s (-44 %). With the LUT alone (no Fade, grain, frame, halation) a photo takes about 9.5 s.
+
+Tests: simulator 104, hooks 19, engine identical to the reference; the ARM build (asm included) identical to 1.0.2 on six full photos with three LUTs, with and without grain and frame, and the camera's own engine objects identical under qemu-arm.
 
 ## 1.0.2
 
@@ -100,8 +112,8 @@ cc -DLD_DIRECT_TEST -Isim -Imodule -pthread sim/direct_test.c module/ld_direct.c
 cc -O2 -DLD_YUV_REF -Iengine sim/yuv_eq.c engine/ld_yuv.c engine/ld_lut.c engine/ld_frame.c -lm   # engine vs reference: a.out test/data/WARMTEST.CUB 1024 640
 ```
 
-`tools/arm9_cyc.py` (with `tools/arm9_cyc.sh`) is a rough ARM946E-S cycle model over qemu-arm traces; `tools/make_test_data.py` writes the test LUTs (`test/data`). `LD_DIAG=1 ./build.sh` builds a diagnostic module that logs Canon's encoder calls.
+`tools/arm9_cyc.py` (with `tools/arm9_cyc.sh`) is a rough ARM946E-S cycle model over qemu-arm traces; `tools/make_test_data.py` writes the test LUTs (`test/data`). `LD_DIAG=1 ./build.sh` builds a diagnostic module that logs Canon's encoder calls; `LD_BENCH=1 ./build.sh` a bench module that reads the CPU's CP15 registers and times its caches and memory once after start, and logs each photo's steps.
 
 User guide (Russian): `README_RU.md`. GPL v2. Not affiliated with Canon Inc. No warranty.
 
-`lutdev.mo` SHA-256: `2ca27fec7302338c613f3a7f694b9149a764b339b2ec24fbc6005e8b5b9a4dfe`
+`lutdev.mo` SHA-256: `f5ed47932d29cd5d224789635e93b425b58b68b9d8329b4fe75f4ee756f898ab`
